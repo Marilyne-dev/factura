@@ -4,7 +4,44 @@ import { useState, useEffect, useCallback } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
-import { formatInvoiceDate, getInvoiceStatus } from '@/lib/invoice-utils.mjs'
+import { formatInvoiceDate, getInvoiceStatus, toDateInputValue } from '@/lib/invoice-utils.mjs'
+
+const PAYMENT_METHODS = [
+  'Orange Money',
+  'Wave',
+  'MTN MoMo',
+  'Moov Money',
+  'Carte bancaire',
+  'Virement bancaire',
+  'Espèces',
+]
+
+const WA_SEQUENCE = [
+  {
+    key: 'j3',
+    label: 'J+3 · Rappel courtois',
+    build: (firstName, num, amount, url) =>
+      `Bonjour ${firstName}, j'espère que vous allez bien. Petit rappel concernant la facture ${num} d'un montant de ${amount}. Vous pouvez la consulter et la régler ici : ${url}\n\nMerci et bonne journée.`,
+  },
+  {
+    key: 'j7',
+    label: 'J+7 · Relance standard',
+    build: (firstName, num, amount, url) =>
+      `Bonjour ${firstName}, sauf erreur de ma part, la facture ${num} (${amount}) reste en attente de règlement depuis 7 jours. Lien direct de paiement : ${url}\n\nMerci de me tenir informé.`,
+  },
+  {
+    key: 'j14',
+    label: 'J+14 · Relance ferme',
+    build: (firstName, num, amount, url) =>
+      `Bonjour ${firstName}, la facture ${num} d'un montant de ${amount} accuse maintenant 14 jours de retard. Merci d'effectuer le règlement dès que possible via ce lien : ${url}`,
+  },
+  {
+    key: 'j30',
+    label: 'J+30 · Dernier rappel',
+    build: (firstName, num, amount, url) =>
+      `Bonjour ${firstName}, malgré nos précédents messages, la facture ${num} (${amount}) est toujours impayée après 30 jours. Merci de procéder au règlement sous 48h via : ${url}`,
+  },
+]
 
 const formatXOF = (amount) =>
   new Intl.NumberFormat('fr-FR').format(Math.round(amount || 0)) + ' XOF'
@@ -40,6 +77,12 @@ export default function InvoiceDetailPage() {
   const [generatingPdf, setGeneratingPdf] = useState(false)
   const [sendingEmail, setSendingEmail] = useState(false)
   const [emailSuccess, setEmailSuccess] = useState(false)
+  const [payFormOpen, setPayFormOpen] = useState(false)
+  const [paidDate, setPaidDate] = useState(() => toDateInputValue())
+  const [paymentMethod, setPaymentMethod] = useState(PAYMENT_METHODS[0])
+  const [waOpen, setWaOpen] = useState(false)
+  const [waStep, setWaStep] = useState('j3')
+  const [waLogged, setWaLogged] = useState(false)
 
   const load = useCallback(async () => {
     const { data: { user } } = await supabase.auth.getUser()
@@ -86,25 +129,29 @@ export default function InvoiceDetailPage() {
     if (id) void load()
   }, [id, load])
 
-  const updateStatus = async (newStatus) => {
-    if (newStatus === 'paid' && !window.confirm('Confirmez-vous que cette facture a été payée ? La date du jour sera enregistrée.')) return
+  const updateStatus = async (newStatus, extraPayload = {}) => {
     if (newStatus === 'cancelled' && !window.confirm('Confirmez-vous l’annulation de cette facture ?')) return
 
     setUpdating(true)
     setError('')
 
-    const payload = { status: newStatus }
+    const payload = { status: newStatus, ...extraPayload }
     if (newStatus === 'sent' && !invoice.sent_at) {
       payload.sent_at = new Date().toISOString()
     }
-    if (newStatus === 'paid') {
-      payload.paid_at = invoice.paid_at || new Date().toISOString()
-    }
 
-    const { error: updError } = await supabase
+    let { error: updError } = await supabase
       .from('invoices')
       .update(payload)
       .eq('id', id)
+
+    if (updError && 'payment_method' in payload) {
+      const { payment_method: _ignored, ...fallbackPayload } = payload
+      ;({ error: updError } = await supabase
+        .from('invoices')
+        .update(fallbackPayload)
+        .eq('id', id))
+    }
 
     if (updError) {
       setError("Impossible de mettre à jour le statut.")
@@ -113,7 +160,38 @@ export default function InvoiceDetailPage() {
     }
 
     setInvoice((prev) => ({ ...prev, ...payload }))
+    setPayFormOpen(false)
     setUpdating(false)
+  }
+
+  const handleConfirmPayment = async (e) => {
+    e.preventDefault()
+    if (!paidDate) {
+      setError('Sélectionnez une date de paiement.')
+      return
+    }
+    await updateStatus('paid', {
+      paid_at: paidDate,
+      payment_method: paymentMethod,
+    })
+
+    const { data: { user } } = await supabase.auth.getUser()
+    if (user) {
+      await supabase.from('reminders_log').insert({
+        user_id: user.id,
+        client_id: invoice.client_id,
+        type: 'payment_received',
+        status: paymentMethod,
+        client_name: invoice.clients?.full_name || 'Client',
+        invoice_number: invoice.invoice_number,
+        amount: invoice.total_amount,
+      })
+    }
+  }
+
+  const handleCancelPayment = async () => {
+    if (!window.confirm('Annuler l’enregistrement du paiement et repasser cette facture en attente ?')) return
+    await updateStatus('sent', { paid_at: null, payment_method: null })
   }
 
   const handleDownloadPdf = async () => {
@@ -206,7 +284,17 @@ export default function InvoiceDetailPage() {
     setSendingEmail(false)
   }
 
-  const handleWhatsAppReminder = () => {
+  const getWhatsAppPreview = () => {
+    if (!invoice) return ''
+    const firstName = invoice.clients?.full_name?.trim().split(/\s+/)[0] || 'Bonjour'
+    const paymentUrl = invoice.payment_token && typeof window !== 'undefined'
+      ? new URL(`/pay/${encodeURIComponent(invoice.payment_token)}`, window.location.origin).toString()
+      : ''
+    const step = WA_SEQUENCE.find((s) => s.key === waStep) || WA_SEQUENCE[0]
+    return step.build(firstName, invoice.invoice_number, formatXOF(invoice.total_amount), paymentUrl)
+  }
+
+  const handleWhatsAppReminder = async () => {
     const phone = String(invoice.clients?.whatsapp_number || '').replace(/\D/g, '').replace(/^00/, '')
     if (!phone) {
       setError('Ajoutez un numéro WhatsApp au format international dans la fiche client.')
@@ -217,11 +305,24 @@ export default function InvoiceDetailPage() {
       return
     }
 
-    const firstName = invoice.clients?.full_name?.trim().split(/\s+/)[0] || 'Bonjour'
-    const paymentUrl = new URL(`/pay/${encodeURIComponent(invoice.payment_token)}`, window.location.origin).toString()
-    const message = `Bonjour ${firstName}, petit rappel concernant la facture ${invoice.invoice_number} d’un montant de ${formatXOF(invoice.total_amount)}. Vous pouvez la consulter et la régler en ligne ici : ${paymentUrl}\n\nMerci et bonne journée.`
+    const message = getWhatsAppPreview()
     const whatsappUrl = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
     window.open(whatsappUrl, '_blank', 'noopener,noreferrer')
+
+    const { data: { user } } = await supabase.auth.getUser()
+    if (user) {
+      await supabase.from('reminders_log').insert({
+        user_id: user.id,
+        client_id: invoice.client_id,
+        type: 'whatsapp_sent',
+        status: waStep.toUpperCase(),
+        client_name: invoice.clients?.full_name || 'Client',
+        invoice_number: invoice.invoice_number,
+        amount: invoice.total_amount,
+      })
+      setWaLogged(true)
+      setTimeout(() => setWaLogged(false), 3500)
+    }
   }
 
   const handleDelete = async () => {
@@ -244,7 +345,12 @@ export default function InvoiceDetailPage() {
     return (
       <div className="ivd-notfound">
         <style>{INVOICE_DETAIL_CSS}</style>
-        <div className="ivd-empty-emoji">🔍</div>
+        <div className="ivd-empty-icon" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M21 21l-4.35-4.35" />
+          </svg>
+        </div>
         <h2 className="ivd-notfound-title">Facture introuvable</h2>
         <p className="ivd-notfound-text">Elle a peut-être été supprimée, ou vous n&apos;y avez pas accès.</p>
         <Link href="/invoices" className="ivd-btn-primary">Retour aux factures</Link>
@@ -287,6 +393,24 @@ export default function InvoiceDetailPage() {
       {emailSuccess && <div className="ivd-success">✓ Email envoyé avec succès à {invoice.clients?.email}</div>}
 
       <div className="ivd-panel">
+        <div className="ivd-panel-title">Émetteur</div>
+        {company?.name ? (
+          <div className="ivd-issuer">
+            <strong>{company.name}</strong>
+            {company.address && <span>{company.address}</span>}
+            {(company.phone || company.country) && (
+              <span>{[company.phone, company.country].filter(Boolean).join(' · ')}</span>
+            )}
+          </div>
+        ) : (
+          <div className="ivd-issuer-missing">
+            <span>Votre profil entreprise est incomplet et n&apos;apparaît pas encore sur la facture.</span>
+            <Link href="/settings/profile" className="ivd-issuer-link">Compléter mon profil →</Link>
+          </div>
+        )}
+      </div>
+
+      <div className="ivd-panel">
         <div className="ivd-meta-grid">
           <div>
             <div className="ivd-meta-label">Date d&apos;émission</div>
@@ -317,7 +441,10 @@ export default function InvoiceDetailPage() {
           {invoice.paid_at && (
             <div>
               <div className="ivd-meta-label">Payée le</div>
-              <div className="ivd-meta-value">{formatInvoiceDate(invoice.paid_at) || '—'}</div>
+              <div className="ivd-meta-value">
+                {formatInvoiceDate(invoice.paid_at) || '—'}
+                {invoice.payment_method ? ` (${invoice.payment_method})` : ''}
+              </div>
             </div>
           )}
         </div>
@@ -378,7 +505,11 @@ export default function InvoiceDetailPage() {
             onClick={handleSendEmail}
             title={!invoice.clients?.email ? "Ce client n'a pas d'email enregistré" : ''}
           >
-            {sendingEmail ? 'Envoi...' : '✉️ Envoyer par email'}
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <path d="m3 7 9 6 9-6" />
+            </svg>
+            {sendingEmail ? 'Envoi...' : 'Envoyer par email'}
           </button>
 
           {invoice.status === 'draft' && (
@@ -394,15 +525,25 @@ export default function InvoiceDetailPage() {
               <button
                 className="ivd-btn-whatsapp"
                 disabled={!invoice.clients?.whatsapp_number || !invoice.payment_token}
-                onClick={handleWhatsAppReminder}
+                onClick={() => setWaOpen((v) => !v)}
                 title={!invoice.clients?.whatsapp_number ? 'Ajoutez un numéro WhatsApp au client' : ''}
               >
-                💬 Préparer un rappel WhatsApp
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 5h16v11H10l-6 4z" />
+                  <path d="M8 9.5h8" />
+                  <path d="M8 12.5h5" />
+                </svg>
+                {waOpen ? 'Masquer relances WhatsApp' : 'Relances WhatsApp'}
               </button>
-              <button className="ivd-btn-primary" disabled={updating} onClick={() => updateStatus('paid')}>
+              <button className="ivd-btn-primary" disabled={updating} onClick={() => setPayFormOpen((v) => !v)}>
                 Marquer comme payée
               </button>
             </>
+          )}
+          {displayStatus === 'paid' && (
+            <button className="ivd-btn-ghost" disabled={updating} onClick={handleCancelPayment}>
+              Annuler le paiement
+            </button>
           )}
           {displayStatus !== 'cancelled' && displayStatus !== 'paid' && (
             <button className="ivd-btn-ghost" disabled={updating} onClick={() => updateStatus('cancelled')}>
@@ -426,6 +567,71 @@ export default function InvoiceDetailPage() {
             </div>
           )}
         </div>
+
+        {payFormOpen && (displayStatus === 'sent' || displayStatus === 'overdue') && (
+          <form className="ivd-subpanel" onSubmit={handleConfirmPayment}>
+            <div className="ivd-subpanel-title">Enregistrer le paiement</div>
+            <div className="ivd-pay-grid">
+              <label className="ivd-field">
+                <span>Date de paiement</span>
+                <input
+                  type="date"
+                  value={paidDate}
+                  onChange={(e) => setPaidDate(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="ivd-field">
+                <span>Moyen de paiement</span>
+                <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                  {PAYMENT_METHODS.map((method) => (
+                    <option key={method} value={method}>{method}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="ivd-subpanel-actions">
+              <button type="submit" className="ivd-btn-primary" disabled={updating}>
+                {updating ? 'Enregistrement...' : 'Confirmer le paiement'}
+              </button>
+              <button type="button" className="ivd-btn-ghost" onClick={() => setPayFormOpen(false)}>
+                Annuler
+              </button>
+            </div>
+          </form>
+        )}
+
+        {displayStatus === 'paid' && (
+          <p className="ivd-paid-stop">
+            Arrêt automatique : cette facture est payée, aucune relance WhatsApp ne sera envoyée.
+          </p>
+        )}
+
+        {waOpen && (displayStatus === 'sent' || displayStatus === 'overdue') && (
+          <div className="ivd-subpanel">
+            <div className="ivd-subpanel-title">Séquence de relance WhatsApp</div>
+            <div className="ivd-wa-tabs">
+              {WA_SEQUENCE.map((step) => (
+                <button
+                  type="button"
+                  key={step.key}
+                  className={`ivd-wa-tab ${waStep === step.key ? 'active' : ''}`}
+                  onClick={() => setWaStep(step.key)}
+                >
+                  {step.label}
+                </button>
+              ))}
+            </div>
+            <pre className="ivd-wa-preview">{getWhatsAppPreview()}</pre>
+            <div className="ivd-subpanel-actions">
+              <button type="button" className="ivd-btn-whatsapp" onClick={handleWhatsAppReminder}>
+                Ouvrir dans WhatsApp et journaliser
+              </button>
+              {waLogged && <span className="ivd-wa-logged">Relance enregistrée dans le journal.</span>}
+            </div>
+          </div>
+        )}
+
         <p className="ivd-hint">
           WhatsApp s&apos;ouvre avec un message prérempli et le lien de paiement. Vérifiez-le puis envoyez-le depuis WhatsApp.
         </p>
@@ -513,6 +719,7 @@ const INVOICE_DETAIL_CSS = `
 
 .ivd-status-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .ivd-btn-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   background: var(--forest); color: #fff; border: none;
   border-radius: 10px; padding: 11px 20px; font-size: 13px; font-weight: 700;
   cursor: pointer; font-family: var(--fb); transition: filter .15s;
@@ -539,7 +746,46 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .ivd-notfound {
   max-width: 480px; margin: 60px auto; text-align: center;
 }
-.ivd-empty-emoji { font-size: 34px; margin-bottom: 12px; }
+.ivd-empty-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 52px; height: 52px; border-radius: 12px;
+  background: var(--white); border: 1px solid var(--border); color: var(--nuit);
+  margin-bottom: 14px;
+}
+.ivd-issuer { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; color: var(--pierre); }
+.ivd-issuer strong { color: var(--nuit); font-size: 14.5px; }
+.ivd-issuer-missing { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; font-size: 13.5px; color: var(--pierre); }
+.ivd-issuer-link { color: var(--forest); font-weight: 700; }
+
+.ivd-subpanel {
+  margin-top: 16px; padding: 18px; border-radius: 12px;
+  background: var(--brume); border: 1px solid var(--border);
+}
+.ivd-subpanel-title { font-family: var(--fd); font-size: 13.5px; font-weight: 700; color: var(--nuit); margin-bottom: 12px; }
+.ivd-pay-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+.ivd-field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--nuit); }
+.ivd-field input, .ivd-field select {
+  padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+  font-size: 13.5px; font-family: var(--fb); background: var(--white); color: var(--nuit);
+}
+.ivd-subpanel-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ivd-paid-stop {
+  margin-top: 14px; padding: 10px 14px; border-radius: 8px;
+  background: #DDF3E6; color: #1B7A45; font-size: 13px; font-weight: 600;
+}
+.ivd-wa-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.ivd-wa-tab {
+  padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--white); color: var(--pierre); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.ivd-wa-tab.active { background: var(--forest); color: var(--white); border-color: var(--forest); }
+.ivd-wa-preview {
+  margin: 0 0 12px; padding: 12px; border-radius: 8px;
+  background: var(--white); border: 1px solid var(--border);
+  font-family: var(--fb); font-size: 13px; line-height: 1.5; color: var(--nuit);
+  white-space: pre-wrap;
+}
+.ivd-wa-logged { font-size: 12.5px; font-weight: 600; color: #1B7A45; }
 .ivd-notfound-title { font-family: var(--fd); font-size: 18px; font-weight: 700; margin-bottom: 8px; }
 .ivd-notfound-text { font-size: 13.5px; color: var(--pierre); margin-bottom: 22px; line-height: 1.6; }
 

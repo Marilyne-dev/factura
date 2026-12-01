@@ -38,6 +38,14 @@ export default function InvoicesPage() {
   const [filter, setFilter] = useState('all')
   const [search, setSearch] = useState('')
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const param = new URLSearchParams(window.location.search).get('filter')
+    if (param && FILTERS.some((f) => f.key === param)) {
+      setFilter(param)
+    }
+  }, [])
+
   const loadInvoices = useCallback(async () => {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
@@ -123,7 +131,11 @@ export default function InvoicesPage() {
         <div className="iv-loading">Chargement...</div>
       ) : filtered.length === 0 ? (
         <div className="iv-empty">
-          <div className="iv-empty-emoji">📄</div>
+          <div className="iv-empty-emoji" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5" /><path d="M10 13h6" /><path d="M10 17h6" />
+            </svg>
+          </div>
           <h2 className="iv-empty-title">
             {invoices.length === 0 ? 'Aucune facture pour le moment' : 'Aucun résultat'}
           </h2>

@@ -27,10 +27,8 @@ export default function InvoicePDF({ company, invoice, client, items }) {
           <View style={styles.headerLeft}>
             {company?.logo_url ? (
               <Image src={company.logo_url} style={styles.logo} alt="Logo de l’entreprise" />
-            ) : (
-              <Text style={styles.companyName}>{company?.name || 'Votre entreprise'}</Text>
-            )}
-            {company?.logo_url && <Text style={styles.companyName}>{company?.name}</Text>}
+            ) : null}
+            {company?.name ? <Text style={styles.companyName}>{company.name}</Text> : null}
             {company?.address && <Text style={styles.smallText}>{company.address}</Text>}
             {company?.phone && <Text style={styles.smallText}>{company.phone}</Text>}
             {company?.country && <Text style={styles.smallText}>{company.country}</Text>}

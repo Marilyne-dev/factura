@@ -7,11 +7,51 @@ import { supabase } from '@/lib/supabase'
 import './dashboard.css'
 
 const NAV_ITEMS = [
-  { href: '/dashboard', label: 'Tableau de bord', icon: '📊' },
-  { href: '/clients', label: 'Clients', icon: '👥' },
-  { href: '/invoices', label: 'Factures', icon: '📄' },
-  { href: '/settings/profile', label: 'Profil entreprise', icon: '🏢' },
-  { href: '/settings/integrations', label: 'Intégrations', icon: '🔌' },
+  {
+    href: '/dashboard',
+    label: 'Tableau de bord',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M5 20v-7" /><path d="M11 20V5" /><path d="M17 20v-10" /><path d="M3 21h18" />
+      </svg>
+    ),
+  },
+  {
+    href: '/clients',
+    label: 'Clients',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="9" cy="8" r="3.5" /><path d="M3 20c0-3.5 3-5.5 6-5.5s6 2 6 5.5" /><path d="M16 11a3 3 0 1 0 0-6" /><path d="M21 20c0-2.8-1.8-4.6-4.2-5.2" />
+      </svg>
+    ),
+  },
+  {
+    href: '/invoices',
+    label: 'Factures',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5" /><path d="M10 13h6" /><path d="M10 17h6" />
+      </svg>
+    ),
+  },
+  {
+    href: '/settings/profile',
+    label: 'Profil entreprise',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="4" y="3" width="16" height="18" rx="2" /><path d="M9 8h2" /><path d="M13 8h2" /><path d="M9 12h2" /><path d="M13 12h2" /><path d="M10 21v-4h4v4" />
+      </svg>
+    ),
+  },
+  {
+    href: '/settings/integrations',
+    label: 'Intégrations',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 22v-5" /><path d="M9 8V2" /><path d="M15 8V2" /><path d="M18 8v5a6 6 0 0 1-12 0V8z" />
+      </svg>
+    ),
+  },
 ]
 
 export default function DashboardLayout({ children }) {

@@ -13,6 +13,8 @@ export async function GET(request) {
 
   const now = new Date()
   const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`
+  let used = 0
+
   const { data, error } = await supabaseAdmin
     .from('invoice_usage')
     .select('invoice_count')
@@ -20,6 +22,21 @@ export async function GET(request) {
     .eq('usage_month', month)
     .maybeSingle()
 
-  if (error) return NextResponse.json({ error: 'Le compteur de factures est indisponible.' }, { status: 503 })
-  return NextResponse.json({ used: data?.invoice_count || 0, limit: 5, plan: 'free' })
+  if (!error && data) {
+    used = data.invoice_count || 0
+  } else {
+    // Fallback gracieux si la table invoice_usage n'est pas encore migrée
+    const { count, error: countError } = await supabaseAdmin
+      .from('invoices')
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+      .gte('created_at', `${month}T00:00:00.000Z`)
+
+    if (countError) {
+      return NextResponse.json({ error: 'Le compteur de factures est indisponible.' }, { status: 503 })
+    }
+    used = count || 0
+  }
+
+  return NextResponse.json({ used, limit: 5, plan: 'free' })
 }

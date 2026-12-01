@@ -55,6 +55,13 @@ export default function EditDraftInvoicePage() {
     }
     if (dueDate < issueDate) { setError('La date d’échéance doit suivre la date d’émission.'); return }
     setSaving(true)
+    const validItems = items.map((item, position) => ({
+      description: item.description.trim(),
+      quantity: Number(item.quantity),
+      unit_price: Number(item.unit_price),
+      position,
+    }))
+
     const { data, error: updateError } = await supabase.rpc('update_invoice_draft_with_items', {
       p_invoice_id: id,
       p_client_id: clientId,
@@ -62,14 +69,59 @@ export default function EditDraftInvoicePage() {
       p_due_date: dueDate,
       p_tax_rate: Number(taxRate),
       p_notes: notes || null,
-      p_items: items.map((item, position) => ({ description: item.description.trim(), quantity: Number(item.quantity), unit_price: Number(item.unit_price), position })),
+      p_items: validItems,
     })
-    setSaving(false)
-    if (updateError) {
-      setError(updateError.message?.includes('function') ? 'Appliquez la migration Supabase avant de modifier les brouillons.' : 'Impossible d’enregistrer le brouillon. Vérifiez les données puis réessayez.')
+
+    if (!updateError && data) {
+      setSaving(false)
+      router.push(`/invoices/${id}`)
       return
     }
-    if (data) router.push(`/invoices/${id}`)
+
+    if (updateError && (String(updateError.message || '').includes('update_invoice_draft_with_items') || String(updateError.message || '').includes('schema cache') || updateError.message?.includes('function'))) {
+      // Fallback direct update
+      const cleanSubtotal = Math.round(validItems.reduce((s, it) => s + it.quantity * it.unit_price, 0))
+      const cleanTax = Math.round(cleanSubtotal * (Number(taxRate) / 100))
+      const cleanTotal = cleanSubtotal + cleanTax
+
+      const { error: invErr } = await supabase
+        .from('invoices')
+        .update({
+          client_id: clientId,
+          issue_date: issueDate,
+          due_date: dueDate,
+          tax_rate: Number(taxRate),
+          subtotal: cleanSubtotal,
+          tax_amount: cleanTax,
+          total_amount: cleanTotal,
+          notes: notes || null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', id)
+        .eq('status', 'draft')
+
+      if (invErr) {
+        setSaving(false)
+        setError('Impossible d’enregistrer les modifications de la facture.')
+        return
+      }
+
+      await supabase.from('invoice_items').delete().eq('invoice_id', id)
+      await supabase.from('invoice_items').insert(validItems.map((it) => ({
+        invoice_id: id,
+        description: it.description,
+        quantity: it.quantity,
+        unit_price: it.unit_price,
+        position: it.position,
+      })))
+
+      setSaving(false)
+      router.push(`/invoices/${id}`)
+      return
+    }
+
+    setSaving(false)
+    setError('Impossible d’enregistrer le brouillon. Vérifiez les données puis réessayez.')
   }
 
   if (busy) return <p>Chargement du brouillon…</p>

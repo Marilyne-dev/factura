@@ -1,11 +1,13 @@
 "use client"
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import AuthShell, { AuthCard, AuthTitle, AuthError, TextField, PasswordField, SubmitButton } from '@/components/AuthShell'
 
 export default function Register() {
+  const router = useRouter()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -13,6 +15,12 @@ export default function Register() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session) router.replace('/dashboard')
+    })
+  }, [router])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -115,7 +123,7 @@ export default function Register() {
                   onChange={(e) => setAccepted(e.target.checked)}
                   style={{ width: 22, height: 22, margin: '1px 0 0', accentColor: '#FFCC00', flex: 'none' }}
                 />
-                <span>J&apos;accepte les <a href="#" style={{ color: '#78B4FF', fontWeight: 600 }}>conditions générales de vente</a> et la <a href="#" style={{ color: '#78B4FF', fontWeight: 600 }}>politique de confidentialité</a>.</span>
+                <span>J&apos;accepte les <Link href="/cgv" style={{ color: '#78B4FF', fontWeight: 600 }}>conditions générales de vente</Link> et la <Link href="/confidentialite" style={{ color: '#78B4FF', fontWeight: 600 }}>politique de confidentialité</Link>.</span>
               </label>
 
               <SubmitButton dark loading={loading}>{loading ? 'Création...' : 'Créer mon compte'}</SubmitButton>

@@ -165,7 +165,11 @@ export default function ClientsPage() {
         <div className="cl-loading">Chargement...</div>
       ) : filtered.length === 0 ? (
         <div className="cl-empty">
-          <div className="cl-empty-emoji">👥</div>
+          <div className="cl-empty-emoji" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="9" cy="8" r="3.5" /><path d="M3 20c0-3.5 3-5.5 6-5.5s6 2 6 5.5" /><path d="M16 11a3 3 0 1 0 0-6" /><path d="M21 20c0-2.8-1.8-4.6-4.2-5.2" />
+            </svg>
+          </div>
           <h2 className="cl-empty-title">
             {search ? 'Aucun résultat' : 'Aucun client pour le moment'}
           </h2>

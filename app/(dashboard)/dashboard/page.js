@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
-import { computeDashboardKpis, computeMonthlyInvoiceTotals } from '@/lib/invoice-utils.mjs'
+import { computeDashboardKpis, computeMonthlyInvoiceTotals, getInvoiceStatus, formatInvoiceDate, toDateInputValue } from '@/lib/invoice-utils.mjs'
 
 // ─────────────────────────────────────────────
 // Formatage montant en XOF
@@ -13,12 +13,40 @@ const formatXOF = (amount) =>
 
 const MONTHS_FR = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Jun', 'Jul', 'Aoû', 'Sep', 'Oct', 'Nov', 'Déc']
 
-const ACTIVITY_ICONS = {
-  whatsapp_sent: '✅',
-  link_clicked: '👁️',
-  payment_received: '💰',
-  email_sent: '📧',
-  send_failed: '❌',
+function ActivityIcon({ type }) {
+  if (type === 'whatsapp_sent') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1E9E6A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M5 12.5l4.5 4.5L19 7" />
+      </svg>
+    )
+  }
+  if (type === 'payment_received') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1E9E6A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" /><path d="M9 12l2 2 4-4" />
+      </svg>
+    )
+  }
+  if (type === 'email_sent') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0D1B3E" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />
+      </svg>
+    )
+  }
+  if (type === 'send_failed') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#D64545" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" /><path d="M15 9l-6 6" /><path d="M9 9l6 6" />
+      </svg>
+    )
+  }
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4A5575" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+    </svg>
+  )
 }
 
 export default function DashboardPage() {
@@ -27,6 +55,7 @@ export default function DashboardPage() {
   const [kpis, setKpis] = useState({ encaisse: 0, attente: 0, retard: 0, tauxRecouvrement: 0 })
   const [monthlyData, setMonthlyData] = useState([])
   const [activity, setActivity] = useState([])
+  const [unpaidInvoices, setUnpaidInvoices] = useState([])
   const [hasInvoices, setHasInvoices] = useState(true) // false si aucune facture -> état vide
 
   const loadDashboard = useCallback(async () => {
@@ -45,7 +74,7 @@ export default function DashboardPage() {
       // Factures — table `invoices` attendue selon PRD US-006
       const { data: invoices, error: invError } = await supabase
         .from('invoices')
-        .select('id, status, total_amount, paid_at, created_at, due_date')
+        .select('id, invoice_number, status, total_amount, paid_at, created_at, due_date, clients(full_name, company_name)')
         .eq('user_id', user.id)
 
       if (invError || !invoices) {
@@ -57,6 +86,26 @@ export default function DashboardPage() {
       setHasInvoices(invoices.length > 0)
       setKpis(computeDashboardKpis(invoices))
       setMonthlyData(computeMonthlyInvoiceTotals(invoices))
+
+      // Factures impayées : « Qui me doit quoi, depuis quand »
+      const today = new Date().toISOString().slice(0, 10)
+      const unpaid = invoices
+        .filter((inv) => {
+          const status = getInvoiceStatus(inv)
+          return status === 'sent' || status === 'overdue'
+        })
+        .map((inv) => {
+          const isOverdue = getInvoiceStatus(inv) === 'overdue'
+          let delayDays = 0
+          if (inv.due_date && inv.due_date < today) {
+            const diffTime = Math.abs(new Date(today) - new Date(inv.due_date))
+            delayDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
+          }
+          return { ...inv, isOverdue, delayDays }
+        })
+        .sort((a, b) => (b.isOverdue ? 1 : 0) - (a.isOverdue ? 1 : 0) || (b.delayDays || 0) - (a.delayDays || 0))
+
+      setUnpaidInvoices(unpaid)
 
       // Journal des relances — table `reminders_log` attendue selon PRD US-013
       const { data: log } = await supabase
@@ -103,7 +152,7 @@ export default function DashboardPage() {
       <div className="dp-header">
         <div>
           <h1 className="dp-title">
-            Bonjour{companyName ? `, ${companyName}` : ''} 👋
+            Bonjour{companyName ? `, ${companyName}` : ''}
           </h1>
           <p className="dp-subtitle">Voici un aperçu de votre activité de facturation.</p>
         </div>
@@ -112,11 +161,34 @@ export default function DashboardPage() {
 
       {!hasInvoices ? (
         <div className="dp-empty">
-          <div className="dp-empty-emoji">📄</div>
+          <div className="dp-empty-icon" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5" /><path d="M10 13h6" /><path d="M10 17h6" />
+            </svg>
+          </div>
           <h2 className="dp-empty-title">Créez votre première facture</h2>
           <p className="dp-empty-text">
-            Dès que vous aurez envoyé une facture, vos statistiques d&apos;encaissement et votre journal de relances apparaîtront ici.
+            Suivez ces 4 étapes pour activer votre compte et envoyer votre première facture.
           </p>
+          <div className="dp-checklist">
+            {[
+              { done: onboarding.hasProfile, label: 'Compléter votre profil entreprise', href: '/settings/profile' },
+              { done: onboarding.hasClient, label: 'Ajouter votre premier client', href: '/clients' },
+              { done: onboarding.hasIntegration, label: 'Configurer vos intégrations', href: '/settings/integrations' },
+              { done: onboarding.hasSent, label: 'Créer et envoyer votre première facture', href: '/invoices/new' },
+            ].map((step) => (
+              <Link key={step.href} href={step.href} className={`dp-check-item ${step.done ? 'done' : ''}`}>
+                <span className="dp-check-box" aria-hidden="true">
+                  {step.done ? (
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 12.5l4.5 4.5L19 7" />
+                    </svg>
+                  ) : null}
+                </span>
+                <span>{step.label}</span>
+              </Link>
+            ))}
+          </div>
           <Link href="/invoices/new" className="dp-cta">Créer ma première facture</Link>
         </div>
       ) : (
@@ -124,25 +196,90 @@ export default function DashboardPage() {
           {/* KPIs */}
           <div className="dp-kpis">
             <div className="dp-kpi">
-              <div className="dp-kpi-icon dp-kpi-icon-gold">💰</div>
+              <div className="dp-kpi-top">
+                <div className="dp-kpi-icon dp-kpi-icon-forest" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1E9E6A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M5 12.5l4.5 4.5L19 7" />
+                  </svg>
+                </div>
+                <Link href="/invoices?filter=paid" className="dp-kpi-link">Voir →</Link>
+              </div>
               <div className="dp-kpi-label">Encaissé ce mois</div>
               <div className="dp-kpi-value">{formatXOF(kpis.encaisse)}</div>
             </div>
             <div className="dp-kpi">
-              <div className="dp-kpi-icon dp-kpi-icon-forest">📋</div>
+              <div className="dp-kpi-top">
+                <div className="dp-kpi-icon dp-kpi-icon-gold" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0D1B3E" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+                  </svg>
+                </div>
+                <Link href="/invoices?filter=sent" className="dp-kpi-link">Voir →</Link>
+              </div>
               <div className="dp-kpi-label">En attente</div>
               <div className="dp-kpi-value">{formatXOF(kpis.attente)}</div>
             </div>
             <div className="dp-kpi">
-              <div className="dp-kpi-icon dp-kpi-icon-terra">🔴</div>
+              <div className="dp-kpi-top">
+                <div className="dp-kpi-icon dp-kpi-icon-terra" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#D64545" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="9" /><path d="M12 8v5" /><path d="M12 16h.01" />
+                  </svg>
+                </div>
+                <Link href="/invoices?filter=overdue" className="dp-kpi-link">Voir →</Link>
+              </div>
               <div className="dp-kpi-label">En retard</div>
               <div className="dp-kpi-value">{formatXOF(kpis.retard)}</div>
             </div>
             <div className="dp-kpi">
-              <div className="dp-kpi-icon dp-kpi-icon-forest">📈</div>
+              <div className="dp-kpi-top">
+                <div className="dp-kpi-icon dp-kpi-icon-forest" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0D1B3E" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M5 20v-7" /><path d="M11 20V5" /><path d="M17 20v-10" /><path d="M3 21h18" />
+                  </svg>
+                </div>
+                <Link href="/invoices" className="dp-kpi-link">Voir →</Link>
+              </div>
               <div className="dp-kpi-label">Taux de recouvrement</div>
               <div className="dp-kpi-value">{kpis.tauxRecouvrement}%</div>
             </div>
+          </div>
+
+          {/* Qui me doit quoi, depuis quand */}
+          <div className="dp-panel dp-debts-panel" style={{ marginBottom: 20 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div className="dp-panel-title" style={{ margin: 0 }}>Qui me doit quoi, depuis quand</div>
+              <Link href="/invoices" style={{ fontSize: 13, color: 'var(--forest)', fontWeight: 600 }}>Voir toutes les factures →</Link>
+            </div>
+            {unpaidInvoices.length === 0 ? (
+              <p className="dp-empty-mini" style={{ margin: 0 }}>Aucune facture en attente ou en retard. Tout est à jour.</p>
+            ) : (
+              <div className="dp-debt-list">
+                {unpaidInvoices.slice(0, 5).map((inv) => (
+                  <div className="dp-debt-item" key={inv.id}>
+                    <div className="dp-debt-left">
+                      <div className="dp-debt-client">
+                        <strong>{inv.clients?.full_name || 'Client'}</strong>
+                        {inv.clients?.company_name && <span className="dp-debt-comp"> ({inv.clients.company_name})</span>}
+                      </div>
+                      <div className="dp-debt-sub">
+                        <span>{inv.invoice_number}</span>
+                        <span>· Échéance : {formatInvoiceDate(inv.due_date) || '—'}</span>
+                      </div>
+                    </div>
+                    <div className="dp-debt-right">
+                      <div className="dp-debt-amount">{formatXOF(inv.total_amount)}</div>
+                      {inv.isOverdue ? (
+                        <span className="dp-badge dp-badge-overdue">En retard ({inv.delayDays}j)</span>
+                      ) : (
+                        <span className="dp-badge dp-badge-sent">En attente</span>
+                      )}
+                      <Link href={`/invoices/${inv.id}`} className="dp-btn-relance">Relancer</Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="dp-grid">
@@ -178,7 +315,7 @@ export default function DashboardPage() {
                 <ul className="dp-feed">
                   {activity.map((a) => (
                     <li className="dp-feed-item" key={a.id}>
-                      <span className="dp-feed-icon">{ACTIVITY_ICONS[a.type] || '•'}</span>
+                      <span className="dp-feed-icon"><ActivityIcon type={a.type} /></span>
                       <div className="dp-feed-body">
                         <div className="dp-feed-line">
                           <strong>{a.client_name}</strong>
@@ -232,16 +369,18 @@ const DASHBOARD_PAGE_CSS = `
   transition: box-shadow .2s ease, transform .2s ease;
 }
 .dp-kpi:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgb(15 23 42 / .07); }
+.dp-kpi-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .dp-kpi-icon {
   width: 34px; height: 34px; border-radius: 9px;
   display: flex; align-items: center; justify-content: center;
-  font-size: 15px; margin-bottom: 14px;
 }
+.dp-kpi-link { font-size: 12px; font-weight: 700; color: var(--forest); text-decoration: none; }
+.dp-kpi-link:hover { text-decoration: underline; }
 .dp-kpi-icon-gold { background: var(--gold-lt); }
 .dp-kpi-icon-forest { background: oklch(0.94 0.05 145); }
 .dp-kpi-icon-terra { background: var(--terra-lt); }
 .dp-kpi-label { font-size: 12.5px; color: var(--pierre); margin-bottom: 6px; }
-.dp-kpi-value { font-family: var(--fd); font-size: 20px; font-weight: 700; color: var(--nuit); }
+.dp-kpi-value { font-family: var(--fd); font-size: 20px; font-weight: 700; color: var(--nuit); font-variant-numeric: tabular-nums; }
 
 .dp-grid {
   display: grid; grid-template-columns: 1.3fr 1fr; gap: 20px;
@@ -282,7 +421,31 @@ const DASHBOARD_PAGE_CSS = `
   background: var(--white); border: 1px dashed var(--border);
   border-radius: 16px; padding: 60px 30px; text-align: center;
 }
-.dp-empty-emoji { font-size: 34px; margin-bottom: 12px; }
+.dp-empty-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 52px; height: 52px; border-radius: 12px;
+  background: var(--brume); border: 1px solid var(--border); color: var(--nuit);
+  margin-bottom: 14px;
+}
+.dp-checklist {
+  max-width: 440px; margin: 0 auto 24px; text-align: left;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.dp-check-item {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 14px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--brume);
+  color: var(--nuit); font-size: 13.5px; font-weight: 600;
+  text-decoration: none;
+}
+.dp-check-item:hover { border-color: var(--forest); }
+.dp-check-item.done { color: #1E9E6A; background: #F0FAF5; border-color: #BCE8D1; }
+.dp-check-box {
+  width: 22px; height: 22px; border-radius: 6px;
+  border: 1.5px solid var(--border); background: var(--white);
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.dp-check-item.done .dp-check-box { background: #1E9E6A; border-color: #1E9E6A; color: #FFFFFF; }
 .dp-empty-title { font-family: var(--fd); font-size: 18px; font-weight: 700; margin-bottom: 8px; }
 .dp-empty-text { font-size: 13.5px; color: var(--pierre); max-width: 380px; margin: 0 auto 22px; line-height: 1.6; }
 

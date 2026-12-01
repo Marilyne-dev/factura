@@ -105,7 +105,10 @@ export default function NewInvoicePage() {
       return
     }
 
-    const { data: invoice, error: invError } = await supabase.rpc('create_invoice_with_items', {
+    let invoice = null
+    const validLines = lines.filter((line) => line.description.trim())
+
+    const { data: rpcInvoice, error: invError } = await supabase.rpc('create_invoice_with_items', {
       p_client_id: clientId,
       p_invoice_number: invoiceNumber,
       p_issue_date: issueDate,
@@ -113,7 +116,7 @@ export default function NewInvoicePage() {
       p_tax_rate: Number(taxRate) || 0,
       p_notes: notes || null,
       p_status: statusToSave,
-      p_items: lines.filter((line) => line.description.trim()).map((line, position) => ({
+      p_items: validLines.map((line, position) => ({
         description: line.description.trim(),
         quantity: Number(line.quantity),
         unit_price: Number(line.unit_price),
@@ -121,14 +124,62 @@ export default function NewInvoicePage() {
       })),
     })
 
-    if (invError) {
+    if (!invError && rpcInvoice) {
+      invoice = rpcInvoice
+    } else if (invError && (String(invError.message || '').includes('create_invoice_with_items') || String(invError.message || '').includes('schema cache'))) {
+      // Fallback sécurisé en écriture directe
+      const cleanSubtotal = Math.round(validLines.reduce((s, l) => s + Number(l.quantity) * Number(l.unit_price), 0))
+      const cleanTaxAmount = Math.round(cleanSubtotal * ((Number(taxRate) || 0) / 100))
+      const cleanTotal = cleanSubtotal + cleanTaxAmount
+      const paymentToken = `${crypto.randomUUID().replace(/-/g, '')}${crypto.randomUUID().replace(/-/g, '')}`
+
+      const { data: newInv, error: insertError } = await supabase
+        .from('invoices')
+        .insert({
+          user_id: user.id,
+          client_id: clientId,
+          invoice_number: invoiceNumber,
+          issue_date: issueDate,
+          due_date: dueDate,
+          subtotal: cleanSubtotal,
+          tax_rate: Number(taxRate) || 0,
+          tax_amount: cleanTaxAmount,
+          total_amount: cleanTotal,
+          notes: notes || null,
+          status: statusToSave,
+          payment_token: paymentToken,
+          sent_at: statusToSave === 'sent' ? new Date().toISOString() : null,
+        })
+        .select()
+        .single()
+
+      if (insertError) {
+        setSaving(false)
+        setError(insertError.code === '23505' ? 'Ce numéro de facture existe déjà.' : "Erreur lors de la création de la facture.")
+        return
+      }
+
+      const lineItems = validLines.map((l, pos) => ({
+        invoice_id: newInv.id,
+        description: l.description.trim(),
+        quantity: Number(l.quantity),
+        unit_price: Number(l.unit_price),
+        position: pos,
+      }))
+
+      const { error: linesError } = await supabase.from('invoice_items').insert(lineItems)
+      if (linesError) {
+        await supabase.from('invoices').delete().eq('id', newInv.id)
+        setSaving(false)
+        setError("Erreur lors de l'enregistrement des lignes d'articles.")
+        return
+      }
+
+      invoice = newInv
+    } else if (invError) {
       setSaving(false)
       if (String(invError.message || '').includes('FREE_MONTHLY_QUOTA_REACHED')) {
         setError('Limite mensuelle atteinte : 5 nouvelles factures.')
-        return
-      }
-      if (String(invError.message || '').includes('create_invoice_with_items')) {
-        setError('La migration de la base doit être appliquée avant de créer une facture.')
         return
       }
       setError(
